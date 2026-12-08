@@ -394,11 +394,13 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.ai.assistance.operit"
+        // Operit Super: same code base, separate install so it can run next to the
+        // original Operit without fighting over shared preferences or the Room DB.
+        applicationId = "com.ai.assistance.operit.super"
         minSdk = 26
         targetSdk = 34
-        versionCode = 53
-        versionName = "1.12.2+2"
+        versionCode = 54
+        versionName = "1.12.2-super+1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
