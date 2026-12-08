@@ -299,11 +299,9 @@ class CharacterGroupCardManager private constructor(private val context: Context
                 else members.mapIndexed { index, m -> m.copy(isAdmin = index == firstAdmin) }
             }
         val normalizedMembers = cleaned.mapIndexed { index, member ->
-            GroupMemberConfig(
-                characterCardId = member.characterCardId,
-                orderIndex = index,
-                isAdmin = member.isAdmin
-            )
+            // copy() instead of rebuilding: a new field must never be silently dropped
+            // here, which is exactly what happened to isAdmin in the first iteration.
+            member.copy(orderIndex = index)
         }
         val now = System.currentTimeMillis()
         return group.copy(
