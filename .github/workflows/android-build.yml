@@ -97,6 +97,25 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           cache: gradle
 
+      # Persist Gradle's build cache between runs. setup-java already caches
+      # ~/.gradle/caches/modules-2 (dependency jars) and the wrapper; what it does
+      # NOT cache is task output, which is what makes a 35-minute Kotlin compile
+      # repeat itself on every run.
+      #
+      # Only build-cache-1 is listed. transforms-4 is AGP-version specific and
+      # restoring a stale one across an AGP bump produces confusing resolution
+      # errors, so it is deliberately left to be rebuilt.
+      - name: Restore Gradle build cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          # run_id keeps each save unique (Actions refuses to overwrite an existing
+          # key) while restore-keys pulls the newest previous one. The cache is
+          # content-addressed internally, so a prefix restore is still precise.
+          key: gradle-build-cache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            gradle-build-cache-${{ runner.os }}-
+
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -125,7 +144,10 @@ jobs:
         with:
           path: |
             **/.cxx/operit_deps/*-src
-          key: android-cmake-sources-${{ runner.os }}-${{ runner.arch }}-arm64-v8a-ndk-${{ env.ANDROID_NDK_VERSION }}-cmake-${{ env.ANDROID_CMAKE_VERSION }}-${{ hashFiles('cmake/**', '**/CMakeLists.txt', '**/*.cmake', '**/build.gradle.kts', 'gradle.properties') }}
+          # Native output depends only on cmake sources, not on Gradle settings.
+          # Hashing gradle.properties here would discard the whole native tree
+          # every time a JVM flag changes, forcing all eight modules to rebuild.
+          key: android-cmake-sources-${{ runner.os }}-${{ runner.arch }}-arm64-v8a-ndk-${{ env.ANDROID_NDK_VERSION }}-cmake-${{ env.ANDROID_CMAKE_VERSION }}-${{ hashFiles('cmake/**', '**/CMakeLists.txt', '**/*.cmake') }}
 
       - name: Restore Android dependency cache
         id: cache-manual-deps
@@ -219,7 +241,14 @@ jobs:
             *) echo "Unsupported workflow event: $EVENT_NAME" >&2; exit 2 ;;
           esac
           chmod +x ./gradlew
-          ./gradlew "$gradle_task" --stacktrace --no-daemon
+          # --build-cache  reuse task outputs from the persisted build-cache-1
+          # --no-daemon    keep the runner cheap; the persisted cache replaces it
+          #
+          # No --configuration-cache: this project runs kapt (Room + ObjectBox), and
+          # kapt plus the configuration cache is a known-broken combination. The
+          # project also never declared org.gradle.configuration-cache, so opting in
+          # here would fail the build outright rather than speed it up.
+          ./gradlew "$gradle_task" --stacktrace --no-daemon --build-cache
 
       - name: Upload Android reports
         if: always()
