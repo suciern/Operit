@@ -2698,6 +2698,19 @@ private fun GroupMemberModelEditor(
     val apiKeyEditor = rememberPromptEditorState(member.characterCardId, "apikey", member.apiKey)
     val modelEditor = rememberPromptEditorState(member.characterCardId, "model", member.modelName)
 
+    // Build from the live editor states, never from the `member` parameter: that
+    // parameter is captured at first composition, so emitting member.copy(...) on
+    // every keystroke would resurrect stale values for the other two fields.
+    fun emit() {
+        onMemberChange(
+            member.copy(
+                apiEndpoint = endpointEditor.text.trim(),
+                apiKey = apiKeyEditor.text.trim(),
+                modelName = modelEditor.text.trim()
+            )
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2713,7 +2726,7 @@ private fun GroupMemberModelEditor(
             value = endpointEditor.text,
             onValueChange = {
                 endpointEditor.text = it
-                onMemberChange(member.copy(apiEndpoint = it.trim()))
+                emit()
             },
             label = { Text("接口地址", fontSize = 11.sp) },
             placeholder = { Text("https://api.deepseek.com", fontSize = 11.sp) },
@@ -2725,7 +2738,7 @@ private fun GroupMemberModelEditor(
             value = apiKeyEditor.text,
             onValueChange = {
                 apiKeyEditor.text = it
-                onMemberChange(member.copy(apiKey = it.trim()))
+                emit()
             },
             label = { Text("API 密钥", fontSize = 11.sp) },
             placeholder = { Text("sk-...", fontSize = 11.sp) },
@@ -2737,7 +2750,7 @@ private fun GroupMemberModelEditor(
             value = modelEditor.text,
             onValueChange = {
                 modelEditor.text = it
-                onMemberChange(member.copy(modelName = it.trim()))
+                emit()
             },
             label = { Text("模型名", fontSize = 11.sp) },
             placeholder = { Text("deepseek-chat", fontSize = 11.sp) },
