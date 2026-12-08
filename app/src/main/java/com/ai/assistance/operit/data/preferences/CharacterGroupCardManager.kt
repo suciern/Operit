@@ -287,17 +287,25 @@ class CharacterGroupCardManager private constructor(private val context: Context
     }
 
     private fun normalizeGroup(group: CharacterGroupCard): CharacterGroupCard {
-        val normalizedMembers = group.members
+        val cleaned = group.members
             .filter { it.characterCardId.isNotBlank() }
             .sortedBy { it.orderIndex }
-            .mapIndexed { index, member ->
-                GroupMemberConfig(
-                    characterCardId = member.characterCardId,
-                    orderIndex = index
-                )
+            // At most one admin: keep the first flagged member, clear the rest, so a
+            // hand-edited or partially-migrated group file can never end up with two
+            // schedulers fighting over the same round.
+            .let { members ->
+                val firstAdmin = members.indexOfFirst { it.isAdmin }
+                if (firstAdmin < 0) members
+                else members.mapIndexed { index, m -> m.copy(isAdmin = index == firstAdmin) }
             }
+        val normalizedMembers = cleaned.mapIndexed { index, member ->
+            GroupMemberConfig(
+                characterCardId = member.characterCardId,
+                orderIndex = index,
+                isAdmin = member.isAdmin
+            )
+        }
         val now = System.currentTimeMillis()
-
         return group.copy(
             members = normalizedMembers,
             createdAt = if (group.createdAt > 0) group.createdAt else now,
