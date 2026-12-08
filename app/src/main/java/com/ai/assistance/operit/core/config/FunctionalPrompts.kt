@@ -1327,12 +1327,20 @@ Rules:
     fun buildGroupRoleResponsePlannerPrompt(
         memberLines: String,
         userText: String,
-        useEnglish: Boolean
+        useEnglish: Boolean,
+        /** Non-null when a group member is nominated as the scheduler. */
+        adminName: String? = null
     ): String {
-        val basePrompt = groupRoleResponsePlannerPrompt(useEnglish)
+        val schedulerMode = !adminName.isNullOrBlank()
+        // In scheduler mode the base prompt must NOT be used: it opens with
+        // "只返回有效的 JSON" and hands the model a nested-array schema, which
+        // directly contradicts the two-line format below. Feeding both makes
+        // mid-sized models emit JSON, and the tag parser would then never see a
+        // 「派：」 line. So the tag instructions replace the base prompt entirely.
+        val basePrompt = if (schedulerMode) "" else groupRoleResponsePlannerPrompt(useEnglish)
         return buildString {
             append(basePrompt)
-            appendLine()
+            if (basePrompt.isNotEmpty()) appendLine()
             if (useEnglish) {
                 appendLine("Members:")
                 appendLine(memberLines.ifBlank { "(none)" })
@@ -1345,6 +1353,34 @@ Rules:
                 appendLine()
                 appendLine("用户消息：")
                 appendLine(userText.ifBlank { "（用户发送了附件或空文本）" })
+            }
+            // Scheduler mode. Appended last so it sits closest to the instruction the
+            // model actually follows, and it explicitly offers the simple tag format
+            // because mid-sized models mangle nested JSON arrays far more often than
+            // they mangle two flat lines.
+            if (!adminName.isNullOrBlank()) {
+                appendLine()
+                appendLine("【你现在的身份】")
+                appendLine("你是这个群的管理员「$adminName」，由你来决定这一轮谁发言。")
+                appendLine("用户可能直接说话，也可能 @你的名字 把任务派给你。两种都要处理。")
+                appendLine()
+                appendLine("【用下面两行回答，不要写 JSON】")
+                appendLine("说：你自己要说的那句话")
+                appendLine("派：要发言的成员名字，用顿号隔开；不需要别人说话就写「派：无」")
+                appendLine()
+                appendLine("例一（你自己能答）：")
+                appendLine("说：这个我来答，不用麻烦别人。")
+                appendLine("派：无")
+                appendLine()
+                appendLine("例二（需要两位成员参与）：")
+                appendLine("说：这事得两边都看看。")
+                appendLine("派：<成员名A>、<成员名B>")
+                appendLine()
+                appendLine("要求：")
+                appendLine("1. 「派：」后面只能写成员列表里真实存在的名字。")
+                appendLine("2. 不需要别人发言时必须写「派：无」，不要省略这一行。")
+                appendLine("3. 只有当群主明确要求讨论时才派多人；否则自己答完即可。")
+                appendLine("4. 不要输出 JSON、不要输出解释，只写上面这两行。")
             }
         }
     }
