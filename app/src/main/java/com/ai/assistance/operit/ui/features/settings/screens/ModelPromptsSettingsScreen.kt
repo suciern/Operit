@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.StarOutline
 import com.ai.assistance.operit.ui.components.CustomScaffold
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -3084,6 +3085,34 @@ private fun GroupCardDialog(
                                             fontWeight = FontWeight.Medium,
                                             modifier = Modifier.weight(1f)
                                         )
+                                        // Star marks the group scheduler. Tapping sets this
+                                        // member as the only admin, so the round is planned by
+                                        // that member's own bound model instead of the global
+                                        // ROLE_RESPONSE_PLANNER model.
+                                        IconButton(
+                                            onClick = {
+                                                members = members.mapIndexed { orderIndex, it ->
+                                                    it.copy(
+                                                        orderIndex = orderIndex,
+                                                        isAdmin = it.characterCardId == member.characterCardId
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                // StarOutline is the name this codebase already uses
+                                                // for a hollow star (see WebSessionTopUrlBar and
+                                                // ChatScrollNavigator). Icons.Default.StarBorder does
+                                                // not exist in the filled icon set and would not compile.
+                                                if (member.isAdmin) Icons.Filled.Star
+                                                else Icons.Outlined.StarOutline,
+                                                contentDescription = if (member.isAdmin) "取消管理员" else "设为管理员",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = if (member.isAdmin) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         IconButton(
                                             onClick = {
                                                 members = members.toMutableList().also { it.removeAt(index) }
