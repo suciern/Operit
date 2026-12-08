@@ -2681,6 +2681,85 @@ fun GroupCardTab(
     }
 }
 
+
+/**
+ * Per-member model editor.
+ *
+ * Each field maps straight onto GroupMemberConfig. Leaving endpoint or model name
+ * blank restores the original behaviour — the member follows its role card's own
+ * model binding — so a group that was never configured keeps working unchanged.
+ */
+@Composable
+private fun GroupMemberModelEditor(
+    member: com.ai.assistance.operit.data.model.GroupMemberConfig,
+    onMemberChange: (com.ai.assistance.operit.data.model.GroupMemberConfig) -> Unit
+) {
+    val endpointEditor = rememberPromptEditorState(member.characterCardId, "endpoint", member.apiEndpoint)
+    val apiKeyEditor = rememberPromptEditorState(member.characterCardId, "apikey", member.apiKey)
+    val modelEditor = rememberPromptEditorState(member.characterCardId, "model", member.modelName)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            "该成员的模型（留空则跟随角色卡）",
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = endpointEditor.text,
+            onValueChange = {
+                endpointEditor.text = it
+                onMemberChange(member.copy(apiEndpoint = it.trim()))
+            },
+            label = { Text("接口地址", fontSize = 11.sp) },
+            placeholder = { Text("https://api.deepseek.com", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+        )
+        OutlinedTextField(
+            value = apiKeyEditor.text,
+            onValueChange = {
+                apiKeyEditor.text = it
+                onMemberChange(member.copy(apiKey = it.trim()))
+            },
+            label = { Text("API 密钥", fontSize = 11.sp) },
+            placeholder = { Text("sk-...", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+        )
+        OutlinedTextField(
+            value = modelEditor.text,
+            onValueChange = {
+                modelEditor.text = it
+                onMemberChange(member.copy(modelName = it.trim()))
+            },
+            label = { Text("模型名", fontSize = 11.sp) },
+            placeholder = { Text("deepseek-chat", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+        )
+        Text(
+            "按 OpenAI 兼容协议调用；接口地址填到 /v1 即可。",
+            fontSize = 9.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** One-line badge shown under the member name. */
+private fun com.ai.assistance.operit.data.model.GroupMemberConfig.modelSummary(): String = when {
+    hasOwnModel ->
+        "$modelName @ " + apiEndpoint.removePrefix("https://").removePrefix("http://").take(28)
+    else -> "跟随角色卡模型"
+}
+
 @Composable
 private fun GroupCardItem(
     group: CharacterGroupCard,
@@ -2890,6 +2969,8 @@ private fun GroupCardDialog(
 
     var addMemberMenuExpanded by remember { mutableStateOf(false) }
     var selectedAddMemberId by remember { mutableStateOf<String?>(null) }
+    // Which member row has its model editor expanded (cardId); null = all collapsed.
+    var expandedMemberForModel by remember(group.id) { mutableStateOf<String?>(null) }
 
     val selectableCards = remember(allCharacterCards, members) {
         val existing = members.map { it.characterCardId }.toSet()
@@ -3079,16 +3160,39 @@ private fun GroupCardDialog(
                                             .padding(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = cardName,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        // Star marks the group scheduler. Tapping sets this
-                                        // member as the only admin, so the round is planned by
-                                        // that member's own bound model instead of the global
-                                        // ROLE_RESPONSE_PLANNER model.
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = cardName,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = member.modelSummary(),
+                                                fontSize = 10.sp,
+                                                color = if (member.hasOwnModel)
+                                                    MaterialTheme.colorScheme.primary
+                                                else
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                expandedMemberForModel =
+                                                    if (expandedMemberForModel == member.characterCardId) null
+                                                    else member.characterCardId
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Settings,
+                                                contentDescription = "模型设置",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = if (member.hasOwnModel)
+                                                    MaterialTheme.colorScheme.primary
+                                                else
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         IconButton(
                                             onClick = {
                                                 members = members.mapIndexed { orderIndex, it ->
@@ -3101,10 +3205,6 @@ private fun GroupCardDialog(
                                             modifier = Modifier.size(28.dp)
                                         ) {
                                             Icon(
-                                                // StarOutline is the name this codebase already uses
-                                                // for a hollow star (see WebSessionTopUrlBar and
-                                                // ChatScrollNavigator). Icons.Default.StarBorder does
-                                                // not exist in the filled icon set and would not compile.
                                                 if (member.isAdmin) Icons.Filled.Star
                                                 else Icons.Outlined.StarOutline,
                                                 contentDescription = if (member.isAdmin) "取消管理员" else "设为管理员",
@@ -3126,6 +3226,19 @@ private fun GroupCardDialog(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
+                                    }
+
+                                    // Expanded model editor, kept inside the same card so it
+                                    // reads as part of the member rather than a global setting.
+                                    if (expandedMemberForModel == member.characterCardId) {
+                                        GroupMemberModelEditor(
+                                            member = member,
+                                            onMemberChange = { updated ->
+                                                members = members.map {
+                                                    if (it.characterCardId == updated.characterCardId) updated else it
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }
