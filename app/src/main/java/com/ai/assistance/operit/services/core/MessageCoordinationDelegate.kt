@@ -9,6 +9,9 @@ import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.config.FunctionalPrompts
 import com.ai.assistance.operit.data.model.CharacterCard
+import com.ai.assistance.operit.data.model.ApiProviderType
+import com.ai.assistance.operit.data.model.ModelConfigData
+import com.ai.assistance.operit.data.model.ModelConfigDefaults
 import com.ai.assistance.operit.data.model.ConversationSummaryConfig
 import com.ai.assistance.operit.data.model.FunctionType
 import com.ai.assistance.operit.data.model.PromptFunctionType
@@ -968,6 +971,23 @@ class MessageCoordinationDelegate(
                     ?: return@forEachIndexed
                 val memberName = memberCard.name
 
+                // A member can carry its own endpoint/key/model, which is what makes a
+                // group behave like several independent assistants rather than one model
+                // wearing several character sheets. When the member has no own model we
+                // pass null and fall back to the role card's own binding (original
+                // behaviour), so untouched groups keep working exactly as before.
+                val memberModelConfigId = if (member.hasOwnModel) {
+                    runCatching { ensureMemberModelConfig(member, memberCard.name) }.getOrNull()
+                } else {
+                    null
+                }
+                if (member.hasOwnModel && memberModelConfigId == null) {
+                    AppLogger.w(
+                        TAG,
+                        "群成员独立模型配置同步失败，回退角色卡绑定: member=$memberName"
+                    )
+                }
+
                 messageProcessingDelegate.setInputProcessingStateForChat(
                     chatId,
                     InputProcessingState.Processing(
@@ -1007,9 +1027,11 @@ class MessageCoordinationDelegate(
                     // 避免重建触发第二遍输入处理钩子，并让 sendUserMessage
                     // 据此剥离历史末尾的同一条消息，防止模型收到两份
                     prebuiltMessageContent = if (isFirstMemberOfFirstRound) finalUserMessageContent else null,
-                    proxySenderNameOverride = null,
-                    chatModelConfigIdOverride = null,
-                    chatModelIndexOverride = null,
+                    // Name drives the chat bubble label and the avatar lookup, so a group
+                    // finally shows who is speaking instead of one anonymous "Operit".
+                    proxySenderNameOverride = memberName,
+                    chatModelConfigIdOverride = memberModelConfigId,
+                    chatModelIndexOverride = if (memberModelConfigId != null) 0 else null,
                     suppressUserMessageInHistory = userMessageInsertedForCurrentUserTurn,
                     forceDisableSummary = true,
                     enableGroupOrchestration = false,
@@ -1064,16 +1086,83 @@ class MessageCoordinationDelegate(
     )
 
     /**
-     * Resolves the model binding of the group's admin member, if one is nominated.
+     * Materialises a group member's own API settings as a derived [ModelConfigData].
      *
-     * Returns null when the group has no admin or the admin follows the global
-     * model binding — in that case the existing ROLE_RESPONSE_PLANNER path is used
-     * unchanged, so groups without an admin behave exactly as before.
+     * Why a derived config instead of a new config-management flow: MultiServiceManager
+     * already resolves a service purely from `getModelConfigFlow(configId)` — it never
+     * consults the user-visible config list. Writing the record straight into the same
+     * DataStore therefore gives the member a first-class model at zero cost to the rest
+     * of the app, and it keeps the settings UI untouched.
+     *
+     * The id is deterministic (`group_member_<cardId>`), so repeated rounds rewrite the
+     * same record rather than piling up duplicates, and editing a member's endpoint or
+     * key takes effect on the next turn.
      */
-    private suspend fun resolveGroupAdminModelOverride(
+    private suspend fun ensureMemberModelConfig(
+        member: com.ai.assistance.operit.data.model.GroupMemberConfig,
+        displayName: String
+    ): String? {
+        val configId = member.derivedConfigId
+        val manager = com.ai.assistance.operit.data.preferences.ModelConfigManager(context)
+
+        val provider = ApiProviderType.fromProviderTypeId(member.apiProviderTypeId)
+            ?: ApiProviderType.OPENAI_GENERIC
+
+        // Start from whatever was stored last time so unrelated fields (thinking rules,
+        // context settings, custom headers) survive a member edit instead of being reset.
+        val existing = runCatching { manager.getModelConfig(configId) }.getOrNull()
+
+        val built = (existing ?: ModelConfigData(
+            id = configId,
+            name = displayName,
+            thinkingConfigurations = "",
+            thinkingOptionId = "",
+            enableToolCall = ModelConfigDefaults.DEFAULT_ENABLE_TOOL_CALL
+        )).copy(
+            id = configId,
+            name = displayName,
+            apiKey = member.apiKey,
+            apiEndpoint = member.apiEndpoint,
+            modelName = member.modelName,
+            apiProviderType = provider,
+            apiProviderTypeId = provider.name,
+            temperature = member.temperature,
+            temperatureEnabled = true,
+            maxTokens = member.maxTokens,
+            maxTokensEnabled = true,
+            // A group member is a chat participant, not an agent: leaving tool calling on
+            // makes a small model try to call tools mid-conversation and derails the round.
+            enableToolCall = false,
+            enableSummary = false,
+            enableMaxContextMode = false
+        )
+
+        runCatching { manager.saveModelConfig(built) }
+            .onFailure { AppLogger.e(TAG, "保存群成员模型配置失败: $configId", it) }
+            .getOrThrow()
+
+        return configId
+    }
+
+private suspend fun resolveGroupAdminModelOverride(
         members: List<com.ai.assistance.operit.data.model.GroupMemberConfig>
     ): Pair<String, Int>? {
         val adminMember = members.firstOrNull { it.isAdmin } ?: return null
+
+        // Preferred path: the admin carries its own endpoint/key/model, which the user
+        // filled in on the member row. This is the common setup now, and it means the
+        // scheduler runs on exactly the model the user picked.
+        if (adminMember.hasOwnModel) {
+            val cardName = runCatching {
+                characterCardManager.getCharacterCard(adminMember.characterCardId).name
+            }.getOrDefault(adminMember.characterCardId)
+            val derivedId = runCatching {
+                ensureMemberModelConfig(adminMember, cardName)
+            }.getOrNull()
+            if (!derivedId.isNullOrBlank()) return derivedId to 0
+        }
+
+        // Fallback: legacy path, the admin's role card is pinned to a fixed config.
         val card = runCatching {
             characterCardManager.getCharacterCard(adminMember.characterCardId)
         }.getOrNull() ?: return null
