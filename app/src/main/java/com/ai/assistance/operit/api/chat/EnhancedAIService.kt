@@ -578,7 +578,12 @@ class EnhancedAIService private constructor(private val context: Context) {
     ): MultiServiceManager.ServiceLease {
         ensureInitialized()
         val overrideConfigId = chatModelConfigIdOverride?.takeIf { it.isNotBlank() }
-        return if (functionType == FunctionType.CHAT && overrideConfigId != null) {
+        // The override used to be honoured only for CHAT. ROLE_RESPONSE_PLANNER also
+        // needs it: a group can nominate one member as the scheduler, and that member
+        // has to run on its own bound model rather than the global planner model.
+        // Callers that do not pass an override are unaffected — every existing call
+        // site leaves it null and still lands in acquireServiceForFunction.
+        return if (overrideConfigId != null) {
             multiServiceManager.acquireServiceForConfig(
                 overrideConfigId, (chatModelIndexOverride ?: 0).coerceAtLeast(0)
             )
@@ -594,7 +599,12 @@ class EnhancedAIService private constructor(private val context: Context) {
     ): AIService {
         ensureInitialized()
         val overrideConfigId = chatModelConfigIdOverride?.takeIf { it.isNotBlank() }
-        return if (functionType == FunctionType.CHAT && overrideConfigId != null) {
+        // Mirrors acquireAIServiceForFunction: the override is honoured for any
+        // function type, not just CHAT. Keeping the two paths consistent matters
+        // because a group admin runs the planner on its own bound model, and any
+        // caller that inspects the service (for provider/model reporting) has to
+        // see the same service the request will actually use.
+        return if (overrideConfigId != null) {
             multiServiceManager.getServiceForConfig(
                 configId = overrideConfigId,
                 modelIndex = (chatModelIndexOverride ?: 0).coerceAtLeast(0)
