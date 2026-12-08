@@ -891,6 +891,9 @@ class MessageCoordinationDelegate(
             members = orderedMembers,
             memberCardsById = memberCardsById
         ) ?: run {
+            // planResponseOrder no longer returns null — it degrades to a full-roster
+            // plan. This branch stays as a defensive guard in case that contract is
+            // ever changed again, but it should never fire in practice.
             AppLogger.w(TAG, "回答规划失败，终止本轮群组编排")
             val message = context.getString(R.string.role_response_planner_failed)
             uiStateDelegate.showErrorMessage(message)
@@ -904,7 +907,37 @@ class MessageCoordinationDelegate(
             return true
         }
 
-        if (plannedRounds.rounds.isEmpty() || plannedRounds.rounds.all { round -> round.all { !it.speak } }) {
+        // A scheduler that answered「派：无」means nobody else should speak — but the
+        // scheduler itself still has something to say. Without this the whole round
+        // goes silent and the user's message gets no reply at all.
+        //
+        // The admin id must come from memberCardsById, NOT orderedMembers: a group can
+        // still list a member whose role card was deleted, and such an id would fail
+        // the later getCharacterCard call and be skipped silently — reproducing the
+        // very bug this fallback exists to prevent.
+        val effectiveRounds = if (
+            plannedRounds.rounds.isEmpty() ||
+            plannedRounds.rounds.all { round -> round.all { !it.speak } }
+        ) {
+            val validAdminId = orderedMembers
+                .firstOrNull { it.isAdmin && memberCardsById.containsKey(it.characterCardId) }
+                ?.characterCardId
+            // If the admin card is gone, fall back to any surviving member so the
+            // group still answers instead of swallowing the user's message.
+            val speakerId = validAdminId
+                ?: orderedMembers.firstOrNull { memberCardsById.containsKey(it.characterCardId) }
+                    ?.characterCardId
+            if (speakerId != null) {
+                AppLogger.d(TAG, "管理员未派单，由 ${if (speakerId == validAdminId) "管理员" else "任一有效成员"} 发言")
+                listOf(listOf(PlannedMember(id = speakerId, speak = true)))
+            } else {
+                emptyList()
+            }
+        } else {
+            plannedRounds.rounds
+        }
+
+        if (effectiveRounds.isEmpty()) {
             AppLogger.d(TAG, "回答规划本轮全部跳过发言")
             attachmentDelegate.clearAttachments()
             uiBridge.resetAttachmentPanelState()
@@ -916,10 +949,11 @@ class MessageCoordinationDelegate(
             return true
         }
 
-        AppLogger.d(TAG, "回答规划完成: 共 ${plannedRounds.rounds.size} 轮对话")
+        val plannedRoundsFinal = plannedRounds.copy(rounds = effectiveRounds)
+        AppLogger.d(TAG, "回答规划完成: 共 ${plannedRoundsFinal.rounds.size} 轮对话")
 
         // 执行多轮对话
-        plannedRounds.rounds.forEachIndexed { roundIndex, roundMembers ->
+        plannedRoundsFinal.rounds.forEachIndexed { roundIndex, roundMembers ->
             AppLogger.d(TAG, "开始执行第 ${roundIndex + 1} 轮，成员数: ${roundMembers.size}")
 
             roundMembers.forEachIndexed { memberIndex, plannedMember ->
@@ -1029,20 +1063,66 @@ class MessageCoordinationDelegate(
         val rounds: List<List<PlannedMember>>
     )
 
+    /**
+     * Resolves the model binding of the group's admin member, if one is nominated.
+     *
+     * Returns null when the group has no admin or the admin follows the global
+     * model binding — in that case the existing ROLE_RESPONSE_PLANNER path is used
+     * unchanged, so groups without an admin behave exactly as before.
+     */
+    private suspend fun resolveGroupAdminModelOverride(
+        members: List<com.ai.assistance.operit.data.model.GroupMemberConfig>
+    ): Pair<String, Int>? {
+        val adminMember = members.firstOrNull { it.isAdmin } ?: return null
+        val card = runCatching {
+            characterCardManager.getCharacterCard(adminMember.characterCardId)
+        }.getOrNull() ?: return null
+        // Check the binding MODE first. A card that was switched back to FOLLOW_GLOBAL
+        // can still carry a stale chatModelConfigId from the time it was pinned, and
+        // honouring that stale id would silently override the global planner.
+        val bindingMode = CharacterCardChatModelBindingMode.normalize(card.chatModelBindingMode)
+        if (bindingMode != CharacterCardChatModelBindingMode.FIXED_CONFIG) return null
+        val configId = card.chatModelConfigId?.takeIf { it.isNotBlank() } ?: return null
+        return configId to card.chatModelIndex.coerceAtLeast(0)
+    }
+
     private suspend fun planResponseOrder(
         userText: String,
         members: List<com.ai.assistance.operit.data.model.GroupMemberConfig>,
         memberCardsById: Map<String, CharacterCard>
     ): PlannedRounds? {
-        val service = getEnhancedAiService() ?: return null
+        // Only members with a live CharacterCard can actually speak. The execution
+        // loop skips anything else with `?: return@forEachIndexed`, so planning for a
+        // dead id produces a round where that member silently never replies.
+        val liveMembers = members.filter { memberCardsById.containsKey(it.characterCardId) }
+        if (liveMembers.isEmpty()) {
+            AppLogger.w(TAG, "群组成员均无有效角色卡，跳过本轮编排")
+            return PlannedRounds(rounds = emptyList())
+        }
+        val service = getEnhancedAiService() ?: return fallbackPlan(liveMembers, "服务不可用")
+
+        // A group can nominate one member as the scheduler. When that member has its
+        // own fixed model binding, the plan is produced by that model instead of the
+        // global ROLE_RESPONSE_PLANNER model — this is what turns a plain group into
+        // a managed one without adding a second orchestration engine.
+        val adminOverride = resolveGroupAdminModelOverride(liveMembers)
         val lease = runCatching {
-            service.acquireAIServiceForFunction(FunctionType.ROLE_RESPONSE_PLANNER)
-        }.getOrNull() ?: return null
+            if (adminOverride != null) {
+                service.acquireAIServiceForFunction(
+                    FunctionType.ROLE_RESPONSE_PLANNER,
+                    chatModelConfigIdOverride = adminOverride.first,
+                    chatModelIndexOverride = adminOverride.second
+                )
+            } else {
+                service.acquireAIServiceForFunction(FunctionType.ROLE_RESPONSE_PLANNER)
+            }
+        }.getOrNull() ?: return fallbackPlan(liveMembers, "模型租约获取失败")
+
         return lease.use {
             val plannerService = lease.service
             val modelParameters = lease.modelParameters
 
-            val memberLines = members.mapNotNull { member ->
+            val memberLines = liveMembers.mapNotNull { member ->
                 val card = memberCardsById[member.characterCardId] ?: return@mapNotNull null
                 "- id: ${member.characterCardId}, name: ${card.name}"
             }.joinToString("\n")
@@ -1050,7 +1130,9 @@ class MessageCoordinationDelegate(
             val prompt = FunctionalPrompts.buildGroupRoleResponsePlannerPrompt(
                 memberLines = memberLines,
                 userText = userText,
-                useEnglish = false
+                useEnglish = false,
+                adminName = liveMembers.firstOrNull { it.isAdmin }
+                    ?.let { m -> memberCardsById[m.characterCardId]?.name }
             )
 
             val contentBuilder = StringBuilder()
@@ -1066,16 +1148,44 @@ class MessageCoordinationDelegate(
                 stream.collect { chunk -> contentBuilder.append(chunk) }
             }.onFailure {
                 AppLogger.e(TAG, "回答规划模型调用失败: ${it.message}", it)
-                return null
+                // Returning null here used to abort the whole round. A single flaky
+                // planner call should not silence the group, so fall back instead.
+                return fallbackPlan(liveMembers, "规划模型调用失败: ${it.message}")
             }
 
             val rawContent = ChatUtils.removeThinkingContent(contentBuilder.toString()).trim()
-            parsePlannedRounds(
+            val parsed = parsePlannedRounds(
                 rawContent = rawContent,
-                memberIds = members.map { it.characterCardId }.toSet(),
+                memberIds = liveMembers.map { it.characterCardId }.toSet(),
                 memberNameToId = memberCardsById.values.associate { it.name.trim() to it.id }
             )
+            if (parsed == null) {
+                AppLogger.w(TAG, "回答规划解析失败，退化为全员发言")
+                fallbackPlan(liveMembers, "规划输出无法解析")
+            } else {
+                parsed
+            }
         }
+    }
+
+    /**
+     * Last-resort plan: everyone speaks once, in member order.
+     *
+     * The previous behaviour was to abandon the round with an error toast, which
+     * looked like the group was broken. One pass over the roster always produces a
+     * usable conversation, and the user can still steer by @-mentioning someone.
+     *
+     * [members] must already be filtered to ids that have a live CharacterCard,
+     * otherwise the plan contains speakers the execution loop will silently skip.
+     */
+    private fun fallbackPlan(
+        members: List<com.ai.assistance.operit.data.model.GroupMemberConfig>,
+        reason: String
+    ): PlannedRounds {
+        AppLogger.w(TAG, "群组规划降级为全员发言: $reason")
+        val ordered = members.sortedBy { it.orderIndex }
+        val round = ordered.map { PlannedMember(id = it.characterCardId, speak = true) }
+        return PlannedRounds(rounds = if (round.isEmpty()) emptyList() else listOf(round))
     }
 
     private fun parsePlannedRounds(
@@ -1085,6 +1195,13 @@ class MessageCoordinationDelegate(
     ): PlannedRounds? {
         if (rawContent.isBlank()) return null
         val trimmed = rawContent.trim()
+
+        // Tag layout first: "说：..." / "派：..." . It is checked before JSON because a
+        // scheduler model handed a JSON schema tends to produce `"order": 0` or drop a
+        // bracket, and the tag form degrades far more gracefully. A model that still
+        // returns valid JSON is handled by the code below unchanged.
+        parseTaggedPlan(trimmed, memberIds, memberNameToId)?.let { return it }
+
         val jsonText = when {
             trimmed.startsWith("{") && trimmed.endsWith("}") -> trimmed
             trimmed.contains("{") && trimmed.contains("}") -> {
@@ -1171,6 +1288,91 @@ class MessageCoordinationDelegate(
 
             null
         }.getOrNull()
+    }
+
+    /**
+     * Parses the two-line scheduler format:
+     *
+     * ```
+     * 说：管理员自己要说的那句
+     * 派：成员甲、成员乙        （或「派：无」表示不需要别人）
+     * ```
+     *
+     * Returns null when neither key is present, so a plain-JSON answer still reaches
+     * the JSON parser untouched. Keys are matched loosely because models decorate
+     * them with markdown ("**说**：", "- 派:") and use either colon width.
+     */
+    private fun parseTaggedPlan(
+        text: String,
+        memberIds: Set<String>,
+        memberNameToId: Map<String, String>
+    ): PlannedRounds? {
+        val speakKeys = listOf("说", "发言", "回复")
+        val orderKeys = listOf("派", "叫", "安排", "点名")
+        val order = mutableListOf<String>()
+        var sawKey = false
+
+        text.lineSequence().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty()) return@forEach
+            val colon = line.indexOfFirst { it == '：' || it == ':' }
+            if (colon <= 0) return@forEach
+            val key = line.substring(0, colon)
+                .trim()
+                .trim('*', '-', '#', '>', '•', '·', ' ')
+                .trim()
+            val value = line.substring(colon + 1).trim().trim('*').trim()
+
+            when {
+                speakKeys.any { key.equals(it, true) } -> sawKey = true
+                orderKeys.any { key.equals(it, true) } -> {
+                    sawKey = true
+                    // Only treat the value as "nobody" when it is one of the explicit
+                    // sentinels. A plain contains("无") check would also swallow a
+                    // member literally named 「无衣」 or 「小无」 and silently drop the
+                    // dispatch.
+                    val normalized = value.trim().trim('.', '。', '，', ',', '；', ';', ' ')
+                    val isNoOne = normalized.isEmpty() ||
+                        normalized == "无" ||
+                        normalized == "没有" ||
+                        normalized == "结束" ||
+                        normalized == "不用" ||
+                        normalized == "-" ||
+                        normalized.equals("none", true) ||
+                        normalized.equals("no", true) ||
+                        normalized.startsWith("无 ") ||
+                        normalized.startsWith("无，")
+                    if (!isNoOne) {
+                        value.split('、', ',', '，', ';', '；', '/', '|', '+', '和', '与', ' ', '\u3000')
+                            .map { it.trim().trim('。', '.', '；', ';') }
+                            .filter { it.isNotEmpty() }
+                            .forEach { order.add(it) }
+                    }
+                }
+            }
+        }
+
+        if (!sawKey) return null
+
+        fun resolve(token: String): String? {
+            val t = token.trim().removePrefix("@").trim()
+            if (t.isEmpty()) return null
+            if (memberIds.contains(t)) return t
+            memberNameToId[t]?.let { return it }
+            // Fuzzy match, but never on a single character: "小" resolving to 小探
+            // would dispatch a member the admin never named.
+            if (t.length < 2) return null
+            memberNameToId.entries.firstOrNull { it.key.contains(t, ignoreCase = true) }?.let { return it.value }
+            memberNameToId.entries.firstOrNull {
+                t.contains(it.key, ignoreCase = true) && it.key.length >= 2
+            }?.let { return it.value }
+            return null
+        }
+
+        val members = order.mapNotNull { resolve(it) }.distinct()
+        // The scheduler's own sentence is delivered by the normal member turn path,
+        // so the plan only carries who else should speak.
+        return PlannedRounds(rounds = if (members.isEmpty()) emptyList() else listOf(members.map { PlannedMember(it, true) }))
     }
 
     private suspend fun buildGroupParticipantNamesText(
