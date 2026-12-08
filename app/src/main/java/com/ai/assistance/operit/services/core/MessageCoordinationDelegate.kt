@@ -1137,6 +1137,21 @@ class MessageCoordinationDelegate(
             enableMaxContextMode = false
         )
 
+        // Multi-round groups hit this once per member per round. Writing to DataStore
+        // unconditionally would emit a preferences change on every turn for content that
+        // is already correct, so compare first and skip identical saves.
+        if (existing != null &&
+            existing.apiKey == built.apiKey &&
+            existing.apiEndpoint == built.apiEndpoint &&
+            existing.modelName == built.modelName &&
+            existing.apiProviderTypeId == built.apiProviderTypeId &&
+            existing.temperature == built.temperature &&
+            existing.maxTokens == built.maxTokens &&
+            existing.name == built.name
+        ) {
+            return configId
+        }
+
         runCatching { manager.saveModelConfig(built) }
             .onFailure { AppLogger.e(TAG, "保存群成员模型配置失败: $configId", it) }
             .getOrThrow()
