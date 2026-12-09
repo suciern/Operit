@@ -2735,7 +2735,7 @@ private fun GroupMemberModelEditor(
             state = endpointEditor.textFieldState,
             scrollState = endpointEditor.scrollState,
             label = { Text("接口地址", fontSize = 11.sp) },
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             modifier = Modifier.fillMaxWidth()
         )
         Text(
@@ -2747,14 +2747,14 @@ private fun GroupMemberModelEditor(
             state = apiKeyEditor.textFieldState,
             scrollState = apiKeyEditor.scrollState,
             label = { Text("API 密钥", fontSize = 11.sp) },
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
             state = modelEditor.textFieldState,
             scrollState = modelEditor.scrollState,
             label = { Text("模型名", fontSize = 11.sp) },
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             modifier = Modifier.fillMaxWidth()
         )
         Text(
