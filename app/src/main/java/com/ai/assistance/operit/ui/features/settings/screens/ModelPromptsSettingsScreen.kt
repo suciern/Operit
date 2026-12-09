@@ -2698,17 +2698,26 @@ private fun GroupMemberModelEditor(
     val apiKeyEditor = rememberPromptEditorState(member.characterCardId, "apikey", member.apiKey)
     val modelEditor = rememberPromptEditorState(member.characterCardId, "model", member.modelName)
 
-    // Build from the live editor states, never from the `member` parameter: that
-    // parameter is captured at first composition, so emitting member.copy(...) on
-    // every keystroke would resurrect stale values for the other two fields.
-    fun emit() {
-        onMemberChange(
-            member.copy(
-                apiEndpoint = endpointEditor.text.trim(),
-                apiKey = apiKeyEditor.text.trim(),
-                modelName = modelEditor.text.trim()
+    // This OutlinedTextField is state-driven (TextFieldState), so there is no
+    // per-keystroke callback to hook. Mirror the editors into the member on every
+    // recomposition instead: the editors own the truth, and pushing them out here
+    // also avoids the stale-capture bug that `member.copy(field = it)` would have.
+    val liveEndpoint = endpointEditor.text.trim()
+    val liveKey = apiKeyEditor.text.trim()
+    val liveModel = modelEditor.text.trim()
+    LaunchedEffect(liveEndpoint, liveKey, liveModel) {
+        if (liveEndpoint != member.apiEndpoint ||
+            liveKey != member.apiKey ||
+            liveModel != member.modelName
+        ) {
+            onMemberChange(
+                member.copy(
+                    apiEndpoint = liveEndpoint,
+                    apiKey = liveKey,
+                    modelName = liveModel
+                )
             )
-        )
+        }
     }
 
     Column(
@@ -2723,43 +2732,33 @@ private fun GroupMemberModelEditor(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         OutlinedTextField(
-            value = endpointEditor.text,
-            onValueChange = {
-                endpointEditor.text = it
-                emit()
-            },
+            state = endpointEditor.textFieldState,
+            scrollState = endpointEditor.scrollState,
             label = { Text("接口地址", fontSize = 11.sp) },
-            placeholder = { Text("https://api.deepseek.com", fontSize = 11.sp) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
-        )
-        OutlinedTextField(
-            value = apiKeyEditor.text,
-            onValueChange = {
-                apiKeyEditor.text = it
-                emit()
-            },
-            label = { Text("API 密钥", fontSize = 11.sp) },
-            placeholder = { Text("sk-...", fontSize = 11.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
-        )
-        OutlinedTextField(
-            value = modelEditor.text,
-            onValueChange = {
-                modelEditor.text = it
-                emit()
-            },
-            label = { Text("模型名", fontSize = 11.sp) },
-            placeholder = { Text("deepseek-chat", fontSize = 11.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+            modifier = Modifier.fillMaxWidth()
         )
         Text(
-            "按 OpenAI 兼容协议调用；接口地址填到 /v1 即可。",
+            "例：https://api.deepseek.com 或 https://xxx/v1",
+            fontSize = 9.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            state = apiKeyEditor.textFieldState,
+            scrollState = apiKeyEditor.scrollState,
+            label = { Text("API 密钥", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            state = modelEditor.textFieldState,
+            scrollState = modelEditor.scrollState,
+            label = { Text("模型名", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            "例：deepseek-chat。按 OpenAI 兼容协议调用。",
             fontSize = 9.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
