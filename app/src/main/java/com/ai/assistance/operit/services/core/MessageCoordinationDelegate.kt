@@ -1147,8 +1147,17 @@ class MessageCoordinationDelegate(
             existing.apiProviderTypeId == built.apiProviderTypeId &&
             existing.temperature == built.temperature &&
             existing.maxTokens == built.maxTokens &&
-            existing.name == built.name
+            existing.temperatureEnabled == built.temperatureEnabled &&
+            existing.maxTokensEnabled == built.maxTokensEnabled &&
+            existing.enableToolCall == built.enableToolCall &&
+            existing.enableSummary == built.enableSummary &&
+            existing.enableMaxContextMode == built.enableMaxContextMode
         ) {
+            // Nothing that affects the request changed. Bail out before touching DataStore:
+            // `name` is deliberately NOT compared here because getModelConfig() returns a
+            // skeleton ("配置 group_member_x") when the record has never been persisted, and
+            // that skeleton can never equal the role card name — comparing it would make this
+            // save run on every single round.
             return configId
         }
 
